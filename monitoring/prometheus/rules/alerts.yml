@@ -1,0 +1,124 @@
+groups:
+  - name: redis-analytics-pipeline
+    rules:
+      # High error rate
+      - alert: HighErrorRate
+        expr: rate(redis_analytics_errors_total[5m]) > 0.01
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High error rate detected"
+          description: "Error rate is {{ $value }} errors per second"
+
+      # High latency
+      - alert: HighLatency
+        expr: histogram_quantile(0.95, rate(redis_analytics_processing_latency_seconds_bucket[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High processing latency detected"
+          description: "95th percentile latency is {{ $value }} seconds"
+
+      # Low throughput
+      - alert: LowThroughput
+        expr: rate(redis_analytics_events_processed_total[5m]) < 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low event processing throughput"
+          description: "Processing rate is {{ $value }} events per second"
+
+      # Redis connection issues
+      - alert: RedisConnectionError
+        expr: redis_analytics_redis_errors_total > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis connection errors detected"
+          description: "Redis connection errors: {{ $value }}"
+
+      # BigQuery errors
+      - alert: BigQueryError
+        expr: redis_analytics_bigquery_errors_total > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "BigQuery errors detected"
+          description: "BigQuery errors: {{ $value }}"
+
+      # Memory usage high
+      - alert: HighMemoryUsage
+        expr: (container_memory_usage_bytes{container="redis-analytics-pipeline"} / container_spec_memory_limit_bytes{container="redis-analytics-pipeline"}) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage"
+          description: "Memory usage is {{ $value | humanizePercentage }}"
+
+      # CPU usage high
+      - alert: HighCPUUsage
+        expr: (rate(container_cpu_usage_seconds_total{container="redis-analytics-pipeline"}[5m]) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage"
+          description: "CPU usage is {{ $value }}%"
+
+      # Pod restarting frequently
+      - alert: PodRestarting
+        expr: increase(kube_pod_container_status_restarts_total{container="redis-analytics-pipeline"}[15m]) > 2
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pod restarting frequently"
+          description: "Pod has restarted {{ $value }} times in the last 15 minutes"
+
+      # Service down
+      - alert: ServiceDown
+        expr: up{job="redis-analytics-pipeline"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Redis Analytics Pipeline service is down"
+          description: "Service has been down for more than 1 minute"
+
+  - name: infrastructure
+    rules:
+      # Node high CPU
+      - alert: NodeHighCPU
+        expr: 100 - (avg by(instance) (irate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High CPU usage on node"
+          description: "CPU usage on {{ $labels.instance }} is {{ $value }}%"
+
+      # Node high memory
+      - alert: NodeHighMemory
+        expr: (node_memory_MemTotal_bytes - node_memory_MemAvailable_bytes) / node_memory_MemTotal_bytes * 100 > 80
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "High memory usage on node"
+          description: "Memory usage on {{ $labels.instance }} is {{ $value }}%"
+
+      # Disk space low
+      - alert: DiskSpaceLow
+        expr: (node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) * 100 < 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Low disk space"
+          description: "Disk space on {{ $labels.instance }} is {{ $value }}% available" 

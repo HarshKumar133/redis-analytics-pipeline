@@ -1,0 +1,162 @@
+version: '3.8'
+
+services:
+  # Redis for event streaming
+  redis:
+    image: redis:7-alpine
+    container_name: redis-analytics
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - analytics-network
+
+  # Analytics Pipeline
+  analytics-pipeline:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: development
+    container_name: analytics-pipeline
+    ports:
+      - "8000:8000"  # Prometheus metrics
+      - "8080:8080"  # API endpoints
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_STREAM_NAME=analytics_events
+      - REDIS_CONSUMER_GROUP=analytics_consumers
+      - REDIS_CONSUMER_NAME=consumer-1
+      - REDIS_BATCH_SIZE=1000
+      - BIGQUERY_PROJECT_ID=${BIGQUERY_PROJECT_ID:-your-project-id}
+      - BIGQUERY_DATASET_ID=analytics_data
+      - BIGQUERY_TABLE_ID=events
+      - BIGQUERY_BATCH_SIZE=1000
+      - ENVIRONMENT=development
+      - LOG_LEVEL=INFO
+      - PROMETHEUS_PORT=8000
+      - API_PORT=8080
+      - NUM_WORKERS=4
+      - BATCH_TIMEOUT=30
+      - MAX_RETRIES=3
+      - RETRY_DELAY=1
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./src:/app/src
+      - ./tests:/app/tests
+      - ./scripts:/app/scripts
+    command: ["python", "-m", "src.main", "--producers", "1", "--consumers", "4", "--log-level", "DEBUG"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - analytics-network
+    restart: unless-stopped
+
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:v2.45.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=200h'
+      - '--web.enable-lifecycle'
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - analytics-network
+    restart: unless-stopped
+
+  # Grafana for metrics visualization
+  grafana:
+    image: grafana/grafana:10.0.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:3000/api/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - analytics-network
+    restart: unless-stopped
+
+  # Redis Commander for Redis management
+  redis-commander:
+    image: rediscommander/redis-commander:latest
+    container_name: redis-commander
+    ports:
+      - "8081:8081"
+    environment:
+      - REDIS_HOSTS=local:redis:6379
+    depends_on:
+      - redis
+    networks:
+      - analytics-network
+    restart: unless-stopped
+
+  # Load testing service
+  load-tester:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      target: development
+    container_name: load-tester
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - REDIS_STREAM_NAME=analytics_events
+      - ENVIRONMENT=development
+      - LOG_LEVEL=INFO
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./tests:/app/tests
+    command: ["python", "-m", "pytest", "tests/performance/", "-v"]
+    networks:
+      - analytics-network
+    profiles:
+      - load-test
+
+volumes:
+  redis_data:
+    driver: local
+  prometheus_data:
+    driver: local
+  grafana_data:
+    driver: local
+
+networks:
+  analytics-network:
+    driver: bridge 
